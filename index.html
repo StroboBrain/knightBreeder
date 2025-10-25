@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Knight Breeder ⚔️</title>
+  <link rel="stylesheet" href="styles.css" />
+  <meta name="description" content="A tiny idle clicker: breed knights, build barracks, and snowball your legion." />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🛡️</span>
+      <h1>Knight Breeder</h1>
+    </div>
+    <nav class="controls">
+      <button id="saveBtn" class="ghost" title="Save">Save</button>
+      <button id="exportBtn" class="ghost" title="Export save">Export</button>
+      <button id="importBtn" class="ghost" title="Import save">Import</button>
+      <button id="resetBtn" class="danger" title="Reset">Reset</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="panel primary">
+      <h2>Legion</h2>
+      <div class="stats">
+        <div class="stat">
+          <span class="label">Knights</span>
+          <span id="knights" class="value">0</span>
+        </div>
+        <div class="stat">
+          <span class="label">Per Click</span>
+          <span id="kpc" class="value">1</span>
+        </div>
+        <div class="stat">
+          <span class="label">Per Second</span>
+          <span id="kps" class="value">0</span>
+        </div>
+      </div>
+
+      <button id="breedBtn" class="big-btn">
+        Breed Knights
+        <small id="critHint" class="hint">chance to crit!</small>
+      </button>
+
+      <div class="progress-wrap" aria-label="Progress toward next 100 knights">
+        <div id="progressBar" class="progress"></div>
+      </div>
+
+      <details class="notes">
+        <summary>How to play</summary>
+        <p>Click <em>Breed Knights</em> to recruit more. Buy upgrades to increase
+        knights per click (KPC) and knights per second (KPS). Your progress autosaves.</p>
+      </details>
+    </section>
+
+    <section class="panel shop">
+      <h2>Upgrades</h2>
+      <ul id="shopList" class="shop-list" aria-live="polite" aria-busy="false"></ul>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Made with ♥ for GitHub Pages</span>
+    <span>v1.0</span>
+  </footer>
+
+  <dialog id="importDialog">
+    <form method="dialog" class="dialog-inner">
+      <h3>Import Save</h3>
+      <textarea id="importText" placeholder="Paste save code here"></textarea>
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost">Cancel</button>
+        <button id="confirmImport" value="default">Import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+  (() => {
+    // -------- Utilities
+    const $ = (sel) => document.querySelector(sel);
+    const fmt = (n) => {
+      if (n >= 1e12) return (n/1e12).toFixed(2) + "T";
+      if (n >= 1e9)  return (n/1e9).toFixed(2) + "B";
+      if (n >= 1e6)  return (n/1e6).toFixed(2) + "M";
+      if (n >= 1e3)  return (n/1e3).toFixed(2) + "k";
+      return Math.floor(n).toString();
+    };
+
+    // -------- State
+    const state = {
+      knights: 0,
+      kpc: 1,
+      kps: 0,
+      critChance: 0.05, // 5%
+      critMult: 3,
+      items: [
+        {
+          key: "training",
+          name: "Training Grounds",
+          desc: "+1 KPC",
+          baseCost: 20,
+          cost: 20,
+          level: 0,
+          onBuy: (s) => { s.kpc += 1; }
+        },
+        {
+          key: "barracks",
+          name: "Barracks",
+          desc: "+0.2 KPS",
+          baseCost: 50,
+          cost: 50,
+          level: 0,
+          onBuy: (s) => { s.kps += 0.2; }
+        },
+        {
+          key: "stables",
+          name: "Stables",
+          desc: "KPC + 20%",
+          baseCost: 120,
+          cost: 120,
+          level: 0,
+          onBuy: (s) => { s.kpc *= 1.2; }
+        },
+        {
+          key: "blacksmith",
+          name: "Blacksmith",
+          desc: "KPS + 20%",
+          baseCost: 150,
+          cost: 150,
+          level: 0,
+          onBuy: (s) => { s.kps *= 1.2; }
+        },
+        {
+          key: "standard",
+          name: "Royal Standard",
+          desc: "+2% crit chance",
+          baseCost: 200,
+          cost: 200,
+          level: 0,
+          onBuy: (s) => { s.critChance = Math.min(0.5, s.critChance + 0.02); }
+        }
+      ],
+      lastSave: Date.now()
+    };
+
+    // Load
+    try {
+      const raw = localStorage.getItem("knight-breeder-save");
+      if (raw) {
+        const saved = JSON.parse(raw);
+        Object.assign(state, saved, { lastSave: Date.now() });
+      }
+    } catch(_) {}
+
+    // Offline progress
+    const now = Date.now();
+    const deltaSec = Math.max(0, (now - state.lastSave) / 1000);
+    if (deltaSec > 1 && state.kps > 0) {
+      state.knights += state.kps * deltaSec;
+    }
+
+    // -------- DOM refs
+    const elKnights = $("#knights");
+    const elKpc = $("#kpc");
+    const elKps = $("#kps");
+    const elShop = $("#shopList");
+    const elBreed = $("#breedBtn");
+    const elProg = $("#progressBar");
+    const elCritHint = $("#critHint");
+
+    const renderStats = () => {
+      elKnights.textContent = fmt(state.knights);
+      elKpc.textContent = state.kpc % 1 === 0 ? state.kpc.toFixed(0) : state.kpc.toFixed(2);
+      elKps.textContent = state.kps % 1 === 0 ? state.kps.toFixed(0) : state.kps.toFixed(2);
+
+      // progress to next 100 knights (just a fun bar)
+      const mod = state.knights % 100;
+      elProg.style.width = (mod) + "%";
+
+      // crit hint visibility
+      elCritHint.style.opacity = state.critChance > 0 ? "0.7" : "0";
+    };
+
+    const renderShop = () => {
+      elShop.innerHTML = "";
+      state.items.forEach((it, idx) => {
+        const li = document.createElement("li");
+        li.className = "shop-item";
+
+        const canAfford = state.knights >= it.cost;
+        li.innerHTML = `
+          <div class="left">
+            <div class="title">${it.name} <span class="level">Lv ${it.level}</span></div>
+            <div class="desc">${it.desc}</div>
+          </div>
+          <div class="right">
+            <div class="price" data-afford="${canAfford}">${fmt(it.cost)}</div>
+            <button class="buy" ${canAfford ? "" : "disabled"} data-idx="${idx}">Buy</button>
+          </div>
+        `;
+        elShop.appendChild(li);
+      });
+    };
+
+    const buy = (idx) => {
+      const it = state.items[idx];
+      if (!it || state.knights < it.cost) return;
+      state.knights -= it.cost;
+      it.level += 1;
+      it.onBuy(state);
+
+      // price scaling
+      it.cost = Math.ceil(it.baseCost * Math.pow(1.18, it.level));
+      renderStats();
+      renderShop();
+    };
+
+    // Click handler with crits
+    elBreed.addEventListener("click", () => {
+      const crit = Math.random() < state.critChance;
+      const gain = crit ? state.kpc * state.critMult : state.kpc;
+      state.knights += gain;
+
+      if (crit) {
+        elBreed.classList.add("crit");
+        setTimeout(() => elBreed.classList.remove("crit"), 180);
+      } else {
+        elBreed.classList.add("pulse");
+        setTimeout(() => elBreed.classList.remove("pulse"), 120);
+      }
+
+      renderStats();
+      renderShop();
+    });
+
+    // Shop delegation
+    elShop.addEventListener("click", (e) => {
+      const btn = e.target.closest("button.buy");
+      if (!btn) return;
+      const idx = Number(btn.dataset.idx);
+      buy(idx);
+    });
+
+    // Save/Export/Import/Reset
+    const save = () => {
+      try {
+        state.lastSave = Date.now();
+        localStorage.setItem("knight-breeder-save", JSON.stringify({
+          knights: state.knights,
+          kpc: state.kpc,
+          kps: state.kps,
+          critChance: state.critChance,
+          critMult: state.critMult,
+          items: state.items,
+          lastSave: state.lastSave
+        }));
+      } catch(_) {}
+    };
+
+    $("#saveBtn").addEventListener("click", () => { save(); flash("Saved!"); });
+    $("#exportBtn").addEventListener("click", () => {
+      save();
+      const code = btoa(unescape(encodeURIComponent(localStorage.getItem("knight-breeder-save") || "")));
+      navigator.clipboard.writeText(code).then(() => flash("Exported to clipboard"));
+    });
+
+    const importDialog = $("#importDialog");
+    $("#importBtn").addEventListener("click", () => {
+      $("#importText").value = "";
+      importDialog.showModal();
+    });
+    $("#confirmImport").addEventListener("click", (ev) => {
+      ev.preventDefault();
+      try {
+        const raw = $("#importText").value.trim();
+        const json = decodeURIComponent(escape(atob(raw)));
+        const obj = JSON.parse(json);
+        Object.assign(state, obj);
+        renderStats();
+        renderShop();
+        save();
+        flash("Imported!");
+      } catch {
+        flash("Import failed", true);
+      } finally {
+        importDialog.close();
+      }
+    });
+
+    $("#resetBtn").addEventListener("click", () => {
+      if (!confirm("Reset all progress?")) return;
+      localStorage.removeItem("knight-breeder-save");
+      location.reload();
+    });
+
+    // Loop
+    let acc = 0;
+    let last = performance.now();
+    function loop(ts) {
+      const dt = (ts - last) / 1000;
+      last = ts;
+
+      // Produce knights from KPS
+      state.knights += state.kps * dt;
+
+      // autosave every ~20s
+      acc += dt;
+      if (acc >= 20) { save(); acc = 0; }
+
+      renderStats();
+      requestAnimationFrame(loop);
+    }
+
+    // UI flash
+    function flash(msg, isError=false) {
+      const n = document.createElement("div");
+      n.className = "toast" + (isError ? " error" : "");
+      n.textContent = msg;
+      document.body.appendChild(n);
+      setTimeout(() => { n.classList.add("show"); }, 10);
+      setTimeout(() => { n.classList.remove("show"); n.remove(); }, 2000);
+    }
+
+    // Init
+    renderStats();
+    renderShop();
+    requestAnimationFrame(loop);
+  })();
+  </script>
+</body>
+</html>
